@@ -1,10 +1,14 @@
 from dataclasses import dataclass
 from datetime import time
 from http import HTTPStatus
+from pathlib import Path
+import re
 from typing import Annotated
-from uuid import UUID
+import unicodedata
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,9 +21,12 @@ from turma.models import (
     Turma,
     TurmaAluno,
 )
+from turma.permissoes import pode_acessar_turma
 from turma.schemas import (
     PERIODO_LETIVO_PATTERN,
+    AlunoTurmaPublic,
     AvisoTurma,
+    DocumentoTurmaUploadPublic,
     FiltroPaginacao,
     HorarioTurmaPublic,
     Mensagem,
@@ -38,9 +45,39 @@ from turma.security import (
     get_current_user,
     get_usuario_opcional,
 )
-from turma.usuarios import preencher_turmas
+from turma.settings import Settings
+from turma.usuarios import dados_usuario, preencher_turmas
 
 router = APIRouter(prefix='/turmas', tags=['turmas'])
+
+TAMANHO_MAXIMO_DOCUMENTO = 25 * 1024 * 1024
+
+
+def _gerar_codigo_turma(session: Session, materia: str) -> str:
+    normalizado = unicodedata.normalize('NFKD', materia or '')
+    letras = ''.join(
+        ch for ch in normalizado.encode('ascii', 'ignore').decode() if ch.isalpha()
+    ).upper()
+    prefixo = letras[:4] if len(letras) >= 3 else 'TRM'
+
+    existentes = [
+        c
+        for c in session.scalars(
+            select(Turma.codigo).where(Turma.codigo.is_not(None))
+        ).all()
+        if c
+    ]
+    existentes_set = {c.upper() for c in existentes}
+    padrao = re.compile(rf'^{re.escape(prefixo)}(\d+)$', re.IGNORECASE)
+    numeros = [
+        int(match.group(1))
+        for c in existentes
+        if (match := padrao.match(c)) is not None
+    ]
+    proximo = max(numeros, default=0) + 1
+    while f'{prefixo}{proximo:04d}' in existentes_set:
+        proximo += 1
+    return f'{prefixo}{proximo:04d}'
 
 
 @dataclass(frozen=True)
@@ -230,9 +267,11 @@ def create_turma(
             status_code=HTTPStatus.NOT_FOUND, detail='Um ou mais alunos não foram encontrados'
         )
 
+    codigo_final = turma.codigo or _gerar_codigo_turma(session, turma.materia)
+
     db_turma = Turma(
         nome=turma.nome,
-        codigo=turma.codigo,
+        codigo=codigo_final,
         materia=turma.materia,
         curso_id=turma.curso_id,
         periodo_letivo=turma.periodo_letivo,
@@ -247,6 +286,7 @@ def create_turma(
     session.add(db_turma)
     session.commit()
     session.refresh(db_turma)
+    preencher_turmas(session, [db_turma])
 
     return db_turma
 
@@ -333,6 +373,77 @@ def read_turmas_aluno(
     return {'turmas': turmas}
 
 
+@router.get(
+    '/professor/{professor_id}',
+    response_model=TurmaList,
+)
+def read_turmas_professor(
+    professor_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    professor = session.scalar(
+        select(Professor).where(Professor.id == professor_id)
+    )
+
+    if not professor:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Professor não encontrado'
+        )
+
+    exigir_dono_ou_admin(current_user, professor.usuario_id)
+
+    turmas = session.scalars(
+        select(Turma)
+        .where(Turma.professor_id == professor.id)
+        .order_by(Turma.nome, Turma.id)
+    ).all()
+
+    preencher_turmas(session, turmas)
+
+    return {'turmas': [_turma_visivel(turma, current_user) for turma in turmas]}
+
+
+@router.get('/{turma_id}/alunos', response_model=list[AlunoTurmaPublic])
+def read_alunos_turma(
+    turma_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    """Lista os alunos matriculados; acesso restrito ao docente da turma/admin."""
+    turma = session.get(Turma, turma_id)
+    if turma is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Turma não encontrada'
+        )
+    professor = _buscar_professor(session, turma.professor_id)
+    if not _pode_gerenciar_turma(current_user, professor):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='Permissão negada'
+        )
+
+    alunos = session.scalars(
+        select(Aluno)
+        .join(TurmaAluno, TurmaAluno.aluno_id == Aluno.id)
+        .where(TurmaAluno.turma_id == turma.id)
+        .order_by(Aluno.id)
+    ).all()
+    resultado = []
+    for aluno in alunos:
+        cache = dados_usuario(session, aluno.usuario_id)
+        resultado.append(
+            AlunoTurmaPublic(
+                id=aluno.id,
+                usuario_id=aluno.usuario_id,
+                matricula_id=cache.matricula if cache else None,
+                nome=cache.nome if cache else None,
+                curso_id=aluno.curso_id,
+                ativo=aluno.ativo,
+            )
+        )
+    return resultado
+
+
 @router.get('/{turma_id}', response_model=TurmaPublic)
 def read_turma(
     turma_id: UUID,
@@ -389,7 +500,8 @@ def update_turma(
     db_turma.avisos = _serializar_avisos(turma.avisos)
 
     if current_user.e_admin:
-        db_turma.codigo = turma.codigo
+        if turma.codigo is not None:
+            db_turma.codigo = turma.codigo
         db_turma.curso_id = turma.curso_id
         db_turma.periodo_letivo = turma.periodo_letivo
         db_turma.capacidade = turma.capacidade
@@ -401,7 +513,99 @@ def update_turma(
 
     session.commit()
     session.refresh(db_turma)
+    preencher_turmas(session, [db_turma])
     return db_turma
+
+
+@router.post(
+    '/{turma_id}/documentos/arquivo',
+    status_code=HTTPStatus.CREATED,
+    response_model=DocumentoTurmaUploadPublic,
+)
+def upload_documento_turma(
+    turma_id: UUID,
+    arquivo: Annotated[UploadFile, File()],
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    turma = session.get(Turma, turma_id)
+    if turma is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Turma não encontrada'
+        )
+
+    professor = _buscar_professor(session, turma.professor_id)
+    if not _pode_gerenciar_turma(current_user, professor):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='Permissão negada'
+        )
+
+    conteudo = arquivo.file.read(TAMANHO_MAXIMO_DOCUMENTO + 1)
+    if len(conteudo) > TAMANHO_MAXIMO_DOCUMENTO:
+        raise HTTPException(
+            status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            detail='O arquivo excede o tamanho máximo permitido',
+        )
+
+    nome = Path(arquivo.filename or 'documento').name
+    arquivo_id = uuid4()
+    pasta = (
+        Path(Settings().DIRETORIO_ARMAZENAMENTO)
+        / 'turmas'
+        / str(turma.id)
+        / str(arquivo_id)
+    )
+    pasta.mkdir(parents=True, exist_ok=True)
+    caminho = pasta / nome
+    caminho.write_bytes(conteudo)
+
+    url = f'/turmas/{turma.id}/documentos/arquivo/{arquivo_id}/{nome}'
+    documentos_atualizados = list(turma.documentos or [])
+    documentos_atualizados.append(url)
+    turma.documentos = documentos_atualizados
+    session.commit()
+    session.refresh(turma)
+
+    return DocumentoTurmaUploadPublic(
+        nome=nome,
+        url=url,
+        documentos=list(turma.documentos or []),
+    )
+
+
+@router.get('/{turma_id}/documentos/arquivo/{arquivo_id}/{nome_arquivo}')
+def download_documento_turma(
+    turma_id: UUID,
+    arquivo_id: UUID,
+    nome_arquivo: str,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    turma = session.get(Turma, turma_id)
+    if turma is None or not pode_acessar_turma(session, current_user, turma):
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Arquivo não encontrado'
+        )
+
+    nome_seguro = Path(nome_arquivo).name
+    if nome_seguro != nome_arquivo:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Arquivo não encontrado'
+        )
+
+    caminho = (
+        Path(Settings().DIRETORIO_ARMAZENAMENTO)
+        / 'turmas'
+        / str(turma.id)
+        / str(arquivo_id)
+        / nome_seguro
+    )
+    if not caminho.is_file():
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Arquivo não encontrado'
+        )
+
+    return FileResponse(caminho, filename=nome_seguro)
 
 
 @router.delete('/{turma_id}', response_model=Mensagem)

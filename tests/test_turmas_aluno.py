@@ -108,6 +108,32 @@ def test_resposta_nao_expoe_lista_de_alunos(client, session):
     assert str(colega.id) not in resposta.text
 
 
+def test_professor_lista_alunos_matriculados_na_turma(client, session):
+    professor = criar_professor(session)
+    aluno = criar_aluno(session)
+    turma = criar_turma(session, 'Redes', professor, [aluno])
+    como(professor.usuario_id)
+
+    resposta = client.get(f'/turmas/{turma.id}/alunos')
+
+    assert resposta.status_code == 200
+    assert [item['id'] for item in resposta.json()] == [str(aluno.id)]
+    assert resposta.json()[0]['usuario_id'] == str(aluno.usuario_id)
+    assert 'nome' in resposta.json()[0]
+    assert 'matricula_id' in resposta.json()[0]
+
+
+def test_aluno_nao_lista_colegas_da_turma(client, session):
+    professor = criar_professor(session)
+    aluno = criar_aluno(session)
+    turma = criar_turma(session, 'Redes', professor, [aluno])
+    como(aluno.usuario_id)
+
+    resposta = client.get(f'/turmas/{turma.id}/alunos')
+
+    assert resposta.status_code == 403
+
+
 def test_outro_aluno_recebe_403(client, session):
     professor = criar_professor(session)
     aluno = criar_aluno(session)

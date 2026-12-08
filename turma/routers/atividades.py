@@ -17,7 +17,10 @@ from turma.schemas import (
     AtividadeCreate,
     AtividadeList,
     AtividadePublic,
+    CorrecaoEntregaCreate,
+    EntregaDetalhePublic,
     EntregaPublic,
+    EntregasAtividadeList,
 )
 from turma.security import CurrentUser, get_current_user
 
@@ -179,3 +182,75 @@ def registrar_entrega(
         situacao='concluida',
         entregue_em=entrega.entregue_em,
     )
+
+
+@router.get(
+    '/atividades/{atividade_id}/entregas',
+    response_model=EntregasAtividadeList,
+)
+def listar_entregas_atividade(
+    atividade_id: UUID,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    atividade = session.get(Atividade, atividade_id)
+    if atividade is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Atividade não encontrada'
+        )
+
+    turma = _turma_ou_404(session, atividade.turma_id)
+    if not pode_gerenciar_turma(current_user, turma):
+        raise _permissao_negada()
+
+    entregas = session.scalars(
+        select(Entrega)
+        .where(Entrega.atividade_id == atividade.id)
+        .order_by(Entrega.entregue_em.desc())
+    ).all()
+
+    return {
+        'entregas': [EntregaDetalhePublic.model_validate(e) for e in entregas]
+    }
+
+
+@router.put(
+    '/atividades/{atividade_id}/entregas/{aluno_id}/correcao',
+    response_model=EntregaDetalhePublic,
+)
+def corrigir_entrega_atividade(
+    atividade_id: UUID,
+    aluno_id: UUID,
+    dados: CorrecaoEntregaCreate,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    atividade = session.get(Atividade, atividade_id)
+    if atividade is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Atividade não encontrada'
+        )
+
+    turma = _turma_ou_404(session, atividade.turma_id)
+    if not pode_gerenciar_turma(current_user, turma):
+        raise _permissao_negada()
+
+    if atividade.pontos is not None and dados.nota > atividade.pontos:
+        raise HTTPException(
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            detail='A nota não pode exceder a pontuação máxima da atividade',
+        )
+
+    entrega = session.get(Entrega, (atividade.id, aluno_id))
+    if entrega is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Entrega não encontrada'
+        )
+
+    entrega.nota = dados.nota
+    entrega.feedback = dados.feedback
+    entrega.corrigida_em = datetime.now()
+    session.commit()
+    session.refresh(entrega)
+
+    return EntregaDetalhePublic.model_validate(entrega)

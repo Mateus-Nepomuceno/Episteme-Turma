@@ -16,6 +16,7 @@ from turma.schemas import (
     AlunoCreate,
     AlunoList,
     AlunoPublic,
+    AlunoUpdate,
     AvisoAluno,
     AvisosAlunoList,
     AvisoTurma,
@@ -28,7 +29,11 @@ from turma.security import (
     exigir_dono_ou_admin,
     get_current_user,
 )
-from turma.usuarios import matricula_do_usuario, usuario_id_por_matricula
+from turma.usuarios import (
+    dados_usuario,
+    provisionar_usuario_identidade,
+    usuario_id_por_matricula,
+)
 
 router = APIRouter(prefix='/alunos', tags=['alunos'])
 
@@ -36,10 +41,12 @@ router = APIRouter(prefix='/alunos', tags=['alunos'])
 def _publico(
     session: Session, aluno: Aluno, matricula: str | None = None
 ) -> AlunoPublic:
+    cache = dados_usuario(session, aluno.usuario_id)
     return AlunoPublic(
         id=aluno.id,
         usuario_id=aluno.usuario_id,
-        matricula_id=matricula or matricula_do_usuario(session, aluno.usuario_id),
+        matricula_id=matricula or (cache.matricula if cache is not None else None),
+        nome=cache.nome if cache is not None else None,
         curso_id=aluno.curso_id,
         ativo=aluno.ativo,
     )
@@ -73,12 +80,29 @@ def create_aluno(
     session: Annotated[Session, Depends(get_session)],
     current_user: Annotated[CurrentUser, Depends(exigir_admin)],
 ):
-    usuario_id = usuario_id_por_matricula(aluno.matricula_id)
-    if usuario_id is None:
-        raise HTTPException(
-            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail='Matrícula não encontrada no serviço de identidade',
+    matricula_final = aluno.matricula_id
+    if matricula_final is not None:
+        usuario_id = usuario_id_por_matricula(matricula_final)
+        if usuario_id is None:
+            raise HTTPException(
+                status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+                detail='Matrícula não encontrada no serviço de identidade',
+            )
+    else:
+        _exigir_curso_valido(aluno.curso_id)
+        provisionado = provisionar_usuario_identidade(
+            session,
+            'aluno',
+            usuario_id=aluno.usuario_id,
+            nome=aluno.nome,
+            email=aluno.email,
         )
+        if provisionado is None:
+            raise HTTPException(
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                detail='Não foi possível gerar matrícula no serviço de identidade',
+            )
+        usuario_id, matricula_final, _ = provisionado
 
     db_aluno = session.scalar(select(Aluno).where(Aluno.usuario_id == usuario_id))
 
@@ -87,7 +111,8 @@ def create_aluno(
             status_code=HTTPStatus.CONFLICT, detail='Aluno já cadastrado'
         )
 
-    _exigir_curso_valido(aluno.curso_id)
+    if aluno.matricula_id is not None:
+        _exigir_curso_valido(aluno.curso_id)
 
     db_aluno = Aluno(
         usuario_id=usuario_id,
@@ -99,7 +124,7 @@ def create_aluno(
     session.commit()
     session.refresh(db_aluno)
 
-    return _publico(session, db_aluno, aluno.matricula_id)
+    return _publico(session, db_aluno, matricula_final)
 
 
 @router.get('/', response_model=AlunoList)
@@ -107,8 +132,31 @@ def read_alunos(
     filter: Annotated[FiltroPaginacao, Depends()],
     session: Annotated[Session, Depends(get_session)],
     current_user: Annotated[CurrentUser, Depends(exigir_admin)],
+    busca: str | None = None,
+    ativo: bool | None = None,
+    curso_id: str | None = None,
 ):
-    alunos = session.scalars(select(Aluno).offset(filter.offset).limit(filter.limit)).all()
+    consulta = select(Aluno)
+    if ativo is not None:
+        consulta = consulta.where(Aluno.ativo.is_(ativo))
+    if curso_id is not None:
+        consulta = consulta.where(Aluno.curso_id == curso_id)
+
+    termo = (busca or '').strip().casefold()
+    if termo:
+        alunos = session.scalars(consulta).all()
+        publicos = [_publico(session, a) for a in alunos]
+        filtrados = [
+            a
+            for a in publicos
+            if termo in (a.nome or '').casefold()
+            or termo in (a.matricula_id or '').casefold()
+        ]
+        return {'alunos': filtrados[filter.offset : filter.offset + filter.limit]}
+
+    alunos = session.scalars(
+        consulta.offset(filter.offset).limit(filter.limit)
+    ).all()
     return {'alunos': [_publico(session, a) for a in alunos]}
 
 
@@ -213,7 +261,10 @@ def update_aluno(
 
     _exigir_curso_valido(aluno.curso_id)
 
-    if usuario_id_por_matricula(aluno.matricula_id) != db_aluno.usuario_id:
+    if (
+        aluno.matricula_id is not None
+        and usuario_id_por_matricula(aluno.matricula_id) != db_aluno.usuario_id
+    ):
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail='A matrícula não pode ser alterada',
@@ -221,6 +272,33 @@ def update_aluno(
 
     db_aluno.curso_id = aluno.curso_id
     db_aluno.ativo = aluno.ativo
+    session.commit()
+    session.refresh(db_aluno)
+    return _publico(session, db_aluno)
+
+
+@router.patch('/{aluno_id}', response_model=AlunoPublic)
+def patch_aluno(
+    aluno_id: UUID,
+    aluno: AlunoUpdate,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[CurrentUser, Depends(exigir_admin)],
+):
+    db_aluno = session.scalar(select(Aluno).where(Aluno.id == aluno_id))
+
+    if not db_aluno:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Aluno não encontrado',
+        )
+
+    atualizacoes = aluno.model_dump(exclude_unset=True)
+    if 'curso_id' in atualizacoes and atualizacoes['curso_id'] is not None:
+        _exigir_curso_valido(atualizacoes['curso_id'])
+        db_aluno.curso_id = atualizacoes['curso_id']
+    if 'ativo' in atualizacoes and atualizacoes['ativo'] is not None:
+        db_aluno.ativo = atualizacoes['ativo']
+
     session.commit()
     session.refresh(db_aluno)
     return _publico(session, db_aluno)

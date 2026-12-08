@@ -87,6 +87,35 @@ def _usuario_por_id(usuario_id):
     }
 
 
+CONTADOR_PROVISIONAMENTO = {'aluno': 0, 'professor': 1000}
+
+
+def _provisionar_usuario_fake(
+    perfil,
+    *,
+    usuario_id=None,
+    nome=None,
+    email=None,
+    matricula=None,
+):
+    if matricula:
+        mat = matricula
+    elif perfil == 'professor':
+        CONTADOR_PROVISIONAMENTO['professor'] += 1
+        mat = f"P{CONTADOR_PROVISIONAMENTO['professor']}"
+    else:
+        CONTADOR_PROVISIONAMENTO['aluno'] += 1
+        mat = f"2026{CONTADOR_PROVISIONAMENTO['aluno']:06d}"
+
+    uid = usuario_id or usuario_da(mat)
+    REGISTRO_MATRICULAS[str(uid)] = mat
+    return {
+        'id': str(uid),
+        'nome': nome or f'Usuário {mat}',
+        'matricula': mat,
+    }
+
+
 @pytest.fixture(autouse=True)
 def identidade_isolado():
     with patch(
@@ -94,5 +123,8 @@ def identidade_isolado():
     ), patch(
         'turma.usuarios.buscar_usuario_por_matricula',
         side_effect=_usuario_da_matricula,
+    ), patch(
+        'turma.usuarios.provisionar_usuario',
+        side_effect=_provisionar_usuario_fake,
     ):
         yield
