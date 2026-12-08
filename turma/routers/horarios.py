@@ -20,8 +20,16 @@ from turma.security import (
     exigir_dono_ou_admin,
     get_current_user,
 )
+from turma.usuarios import preencher_professor, preencher_turmas
 
 router = APIRouter(prefix='/horarios', tags=['professores'])
+
+
+def _preencher_horarios(session: Session, horarios: list[Horario]) -> None:
+    preencher_turmas(session, [h.turma for h in horarios if h.turma is not None])
+    for horario in horarios:
+        if horario.professor is not None:
+            preencher_professor(session, horario.professor)
 
 
 def check_horario_tem_conflito(
@@ -105,6 +113,7 @@ def create_horario(
     session.add(db_horario)
     session.commit()
     session.refresh(db_horario)
+    _preencher_horarios(session, [db_horario])
 
     return db_horario
 
@@ -133,6 +142,7 @@ def read_horarios_aluno(
             )
         )
     ).all()
+    _preencher_horarios(session, list(db_horarios))
 
     return {'horarios': db_horarios}
 
@@ -157,6 +167,7 @@ def read_horarios_professor(
         select(Horario)
         .where(Horario.professor_id == professor_id)
     ).all()
+    _preencher_horarios(session, list(db_horarios))
 
     return {'horarios': db_horarios}
 
@@ -187,6 +198,7 @@ def update_horario(
 
     session.commit()
     session.refresh(db_horario)
+    _preencher_horarios(session, [db_horario])
 
     return db_horario
 
