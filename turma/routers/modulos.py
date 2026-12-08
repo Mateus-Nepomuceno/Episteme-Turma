@@ -3,7 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from turma.database import get_session
@@ -114,10 +114,17 @@ def create_modulo(
     if not pode_gerenciar_turma(current_user, turma):
         raise _permissao_negada()
 
+    ordem = modulo.ordem
+    if ordem is None:
+        maior_ordem = session.scalar(
+            select(func.max(Modulo.ordem)).where(Modulo.turma_id == turma.id)
+        )
+        ordem = 0 if maior_ordem is None else maior_ordem + 1
+
     db_modulo = Modulo(
         turma_id=turma.id,
         titulo=modulo.titulo,
-        ordem=modulo.ordem,
+        ordem=ordem,
         publicado=modulo.publicado,
     )
     session.add(db_modulo)

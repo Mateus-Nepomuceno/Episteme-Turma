@@ -171,3 +171,46 @@ def test_listar_professores_por_usuario_comum_e_negado(client, session):
     app.dependency_overrides.clear()
 
     assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_read_professor_por_usuario_id_proprio(client, session):
+    uid = usuario_da('123')
+    professor = Professor(usuario_id=uid, ativo=True, nome='Prof. Teste')
+    session.add(professor)
+    session.commit()
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        id=uid, email='prof@teste.com', e_admin=False
+    )
+    response = client.get(f'/professores/usuario_id/{uid}')
+    app.dependency_overrides.clear()
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['usuario_id'] == str(uid)
+    assert response.json()['matricula_id'] == '123'
+
+
+def test_read_professor_por_usuario_id_outro_negado(client, session):
+    uid = usuario_da('123')
+    professor = Professor(usuario_id=uid, ativo=True)
+    session.add(professor)
+    session.commit()
+
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        id=uuid4(), email='outro@teste.com', e_admin=False
+    )
+    response = client.get(f'/professores/usuario_id/{uid}')
+    app.dependency_overrides.clear()
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_read_professor_por_usuario_id_not_found(client):
+    uid = uuid4()
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        id=uid, email='semprof@teste.com', e_admin=False
+    )
+    response = client.get(f'/professores/usuario_id/{uid}')
+    app.dependency_overrides.clear()
+
+    assert response.status_code == HTTPStatus.NOT_FOUND

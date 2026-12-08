@@ -330,11 +330,17 @@ def test_create_turma_exige_capacidade_positiva(client, session):
 
 
 def test_create_turma_exige_codigo_curso_e_periodo(client, session):
-    for campo in ('codigo', 'curso_id', 'periodo_letivo'):
+    for campo in ('curso_id', 'periodo_letivo'):
         payload = _payload_turma()
         del payload[campo]
         response = client.post('/turmas/', json=payload)
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, campo
+
+    payload_sem_codigo = _payload_turma()
+    del payload_sem_codigo['codigo']
+    response = client.post('/turmas/', json=payload_sem_codigo)
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['codigo']
 
 
 def test_create_turma_periodo_letivo_com_formato_invalido(client, session):

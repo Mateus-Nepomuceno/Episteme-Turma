@@ -34,6 +34,39 @@ def buscar_usuario_por_matricula(matricula: str) -> dict | None:
     return _consultar(f'/internos/usuarios/por-matricula/{matricula}')
 
 
+def provisionar_usuario(
+    perfil: str,
+    *,
+    usuario_id: UUID | None = None,
+    nome: str | None = None,
+    email: str | None = None,
+    matricula: str | None = None,
+) -> dict | None:
+    settings = Settings()
+    payload: dict[str, object] = {'perfil': perfil}
+    if usuario_id is not None:
+        payload['usuario_id'] = str(usuario_id)
+    if nome is not None:
+        payload['nome'] = nome
+    if email is not None:
+        payload['email'] = email
+    if matricula is not None:
+        payload['matricula'] = matricula
+    try:
+        resposta = httpx.post(
+            f'{settings.IDENTIDADE_API_URL}/internos/usuarios/provisionar',
+            headers={'Authorization': f'Bearer {criar_token_servico()}'},
+            json=payload,
+            timeout=TEMPO_LIMITE_SEGUNDOS,
+        )
+    except httpx.RequestError:
+        return None
+
+    if resposta.status_code not in {STATUS_OK, 201}:
+        return None
+    return resposta.json()
+
+
 def _consultar(caminho: str) -> dict | None:
     settings = Settings()
     try:

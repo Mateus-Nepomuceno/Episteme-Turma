@@ -17,9 +17,22 @@ class FiltroPaginacao(BaseModel):
 
 
 class AlunoCreate(BaseModel):
-    matricula_id: str = Field(min_length=1)
+    matricula_id: str | None = None
+    usuario_id: UUID | None = None
+    nome: str | None = None
+    email: str | None = None
     curso_id: str
     ativo: bool = True
+
+    @field_validator('matricula_id', 'nome', 'email', mode='before')
+    @classmethod
+    def normalizar_opcionais(cls, valor: str | None) -> str | None:
+        if valor is None:
+            return None
+        if isinstance(valor, str):
+            limpo = valor.strip()
+            return limpo or None
+        return valor
 
     @field_validator('curso_id')
     @classmethod
@@ -38,19 +51,60 @@ class AlunoPublic(BaseModel):
     id: UUID
     usuario_id: UUID
     matricula_id: str | None = None
+    nome: str | None = None
     curso_id: str
     ativo: bool
     model_config = ConfigDict(from_attributes=True)
+
+
+class AlunoUpdate(BaseModel):
+    curso_id: str | None = None
+    ativo: bool | None = None
+
+    @field_validator('curso_id')
+    @classmethod
+    def validar_curso_id(cls, valor: str | None) -> str | None:
+        if valor is None:
+            return None
+        try:
+            return str(UUID(valor))
+        except ValueError:
+            mensagem = (
+                'curso_id deve ser o identificador (UUID) do curso '
+                'cadastrado no serviço acadêmico'
+            )
+            raise ValueError(mensagem)
 
 
 class AlunoList(BaseModel):
     alunos: list[AlunoPublic]
 
 
+class AlunoTurmaPublic(AlunoPublic):
+    nome: str | None = None
+
+
 class ProfessorCreate(BaseModel):
-    matricula_id: str = Field(min_length=1)
+    matricula_id: str | None = None
+    usuario_id: UUID | None = None
+    email: str | None = None
     ativo: bool = True
     nome: str | None = None
+
+    @field_validator('matricula_id', 'nome', 'email', mode='before')
+    @classmethod
+    def normalizar_opcionais(cls, valor: str | None) -> str | None:
+        if valor is None:
+            return None
+        if isinstance(valor, str):
+            limpo = valor.strip()
+            return limpo or None
+        return valor
+
+
+class ProfessorUpdate(BaseModel):
+    nome: str | None = None
+    ativo: bool | None = None
 
 
 class ProfessorPublic(BaseModel):
@@ -79,7 +133,7 @@ class AvisoTurma(BaseModel):
 
 class TurmaCreate(BaseModel):
     nome: str
-    codigo: str
+    codigo: str | None = None
     materia: str
     curso_id: UUID
     periodo_letivo: str = Field(pattern=PERIODO_LETIVO_PATTERN)
@@ -89,6 +143,16 @@ class TurmaCreate(BaseModel):
     aluno_ids: list[UUID] = Field(default_factory=list)
     documentos: list[str] = Field(default_factory=list)
     avisos: list[AvisoTurma] = Field(default_factory=list)
+
+    @field_validator('codigo', mode='before')
+    @classmethod
+    def normalizar_codigo(cls, valor: str | None) -> str | None:
+        if valor is None:
+            return None
+        if isinstance(valor, str):
+            limpo = valor.strip()
+            return limpo or None
+        return valor
 
 
 class HorarioTurmaPublic(BaseModel):
@@ -206,7 +270,7 @@ TipoMaterial = Literal['arquivo', 'video', 'link']
 
 class ModuloCreate(BaseModel):
     titulo: str = Field(min_length=1)
-    ordem: int = Field(ge=0)
+    ordem: int | None = Field(default=None, ge=0)
     publicado: bool = True
 
 
@@ -319,6 +383,27 @@ class NotaCreate(BaseModel):
     valor: float = Field(ge=0, le=10)
 
 
+class CorrecaoEntregaCreate(BaseModel):
+    nota: float = Field(ge=0)
+    feedback: str | None = Field(default=None, max_length=2000)
+
+
+class EntregaDetalhePublic(BaseModel):
+    atividade_id: UUID
+    aluno_id: UUID
+    entregue_em: datetime
+    conteudo: str | None = None
+    arquivo_nome: str | None = None
+    nota: float | None = None
+    feedback: str | None = None
+    corrigida_em: datetime | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EntregasAtividadeList(BaseModel):
+    entregas: list[EntregaDetalhePublic]
+
+
 class NotaPublic(BaseModel):
     avaliacao_id: UUID
     aluno_id: UUID
@@ -378,6 +463,12 @@ class AvisoCreate(BaseModel):
     data: date
     titulo: str = Field(min_length=1)
     mensagem: str = Field(min_length=1)
+
+
+class DocumentoTurmaUploadPublic(BaseModel):
+    nome: str
+    url: str
+    documentos: list[str]
 
 
 class EncerramentoTurma(BaseModel):

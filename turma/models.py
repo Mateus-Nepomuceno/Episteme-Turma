@@ -215,6 +215,14 @@ class Entrega:
     entregue_em: Mapped[datetime] = mapped_column(
         DateTime, init=False, default=datetime.now
     )
+    conteudo: Mapped[str | None] = mapped_column(default=None)
+    arquivo_nome: Mapped[str | None] = mapped_column(default=None)
+    arquivo_caminho: Mapped[str | None] = mapped_column(default=None)
+    nota: Mapped[float | None] = mapped_column(default=None)
+    feedback: Mapped[str | None] = mapped_column(default=None)
+    corrigida_em: Mapped[datetime | None] = mapped_column(
+        DateTime, default=None
+    )
 
 
 @mapped_as_dataclass(table_registry)

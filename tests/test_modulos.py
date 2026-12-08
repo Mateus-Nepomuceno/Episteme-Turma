@@ -97,6 +97,24 @@ def test_professor_da_turma_cria_modulo_e_material(client, session):
     assert material['titulo'] == 'Slides'
 
 
+def test_cria_modulo_sem_ordem_usa_proxima_ordem_sequencial(client, session):
+    professor = criar_professor(session)
+    turma = criar_turma(session, professor, [])
+    como(professor.usuario_id)
+
+    primeiro = client.post(
+        f'/turmas/{turma.id}/modulos', json={'titulo': 'Primeiro'}
+    )
+    segundo = client.post(
+        f'/turmas/{turma.id}/modulos', json={'titulo': 'Segundo'}
+    )
+
+    assert primeiro.status_code == HTTPStatus.CREATED
+    assert primeiro.json()['ordem'] == 0
+    assert segundo.status_code == HTTPStatus.CREATED
+    assert segundo.json()['ordem'] == 1
+
+
 def test_lista_modulos_com_materiais_ordenados(client, session):
     professor = criar_professor(session)
     turma = criar_turma(session, professor, [])
